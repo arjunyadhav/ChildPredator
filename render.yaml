@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: childpredator-demo
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeployTrigger: off
+    envVars:
+      - key: REVIEW_USERS_JSON
+        sync: false
+      - key: REVIEW_SECURE_COOKIE
+        value: "1"
