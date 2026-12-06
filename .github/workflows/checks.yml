@@ -15,9 +15,32 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - run: pip install -r requirements-dev.txt
+      - run: pip install -r requirements-dev.txt ruff
       - run: npm --prefix frontend ci
       - run: npm --prefix frontend run build
       - run: python -m unittest discover -s tests -v
+      - run: ruff check review tests
       - run: python -m compileall -q review
       - run: node --check extension/popup.js
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t conversation-review .
+      - name: Smoke test container
+        run: |
+          docker run -d --name review -p 127.0.0.1:8000:8000 -e REVIEW_SECURE_COOKIE=0 -e 'REVIEW_USERS_JSON={"smoke":"ci-fixture-only"}' conversation-review
+          curl -fsS --retry 15 --retry-connrefused http://127.0.0.1:8000/health
+          curl -fsS http://127.0.0.1:8000/ | grep -q 'Conversation Review'
+          curl -fsS -c /tmp/review-cookies http://127.0.0.1:8000/api/login -H 'Content-Type: application/json' -d '{"username":"smoke","password":"ci-fixture-only"}'
+          curl -fsS -b /tmp/review-cookies http://127.0.0.1:8000/api/demo/analyses -F file=@fixtures/demo.txt | jq -e '.first_alert == 4'
+  model-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r requirements-ml.txt
+      - run: python -m unittest discover -s tests -p test_ml.py -v
