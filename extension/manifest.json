@@ -1,0 +1,8 @@
+{
+  "manifest_version":3,
+  "name":"Conversation Review Fixture",
+  "version":"1.0.0",
+  "description":"Load a synthetic conversation from the local Conversation Review dashboard.",
+  "permissions":["activeTab","scripting"],
+  "action":{"default_popup":"popup.html"}
+}

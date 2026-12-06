@@ -1,0 +1,12 @@
+services:
+  review:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      REVIEW_USERS_JSON: ${REVIEW_USERS_JSON:?Set REVIEW_USERS_JSON in .env}
+      REVIEW_SECURE_COOKIE: "0"
+    volumes:
+      - review-data:/data
+volumes:
+  review-data:

@@ -1,7 +1,9 @@
 # AI-Based Early Detection of Online Child Predators Using NLP and Explainable AI
 
-CSD415 Group 2 · Vimal Jyothi Engineering College, Chemperi  
-Arjun Pramod Yadhav, Adithya Krishnan, Devapriya Suresh, Job Tony  
+CSD415 Group 2 · Vimal Jyothi Engineering College, Chemperi
+
+Arjun Pramod Yadhav, Adithya Krishnan, Devapriya Suresh, Job Tony
+
 Project guide: Adarsh Dilip Kumar T P
 
 Conversation Review is a moderator dashboard for authorized text chats. It accepts ordered turns, highlights advisory alerts, and records a reviewer-scoped analysis history. The app never takes enforcement action.
@@ -54,11 +56,13 @@ Saved records contain reviewer identity, time, model metadata, speaker aliases, 
 python -m pip install -r requirements-ml.txt
 python -m review.research train --dataset data/authorized.jsonl --checkpoint models/hybrid --architecture hybrid --version hybrid-1
 python -m review.research train --dataset data/authorized.jsonl --checkpoint models/distilbert --architecture distilbert --version distilbert-1
+python -m review.research train --dataset data/authorized.jsonl --checkpoint models/svm --architecture svm --version svm-1
+python -m review.research evaluate --dataset data/authorized.jsonl --checkpoint models/svm --architecture svm --output data/svm-results.json
 python -m review.research evaluate --dataset data/authorized.jsonl --checkpoint models/hybrid --output data/hybrid-results.json
 python -m review.research evaluate --dataset data/authorized.jsonl --checkpoint models/distilbert --output data/distilbert-results.json
 ```
 
-An independent DistilBERT encoder embeds individual turns. The hybrid head runs its BiLSTM over each observed prefix and uses both final hidden states. The baseline uses the newest turn's embedding. Scores are sigmoid-transformed model outputs. Calibration has not been established. The threshold is selected by validation F1. The test runner reports metrics for annotated turns with the same incoming conversations for all models. Fully annotated negative conversations supply the false-alert denominator. Independently annotated actionable onset is needed for alert-delay measurements. Timings cover full-conversation scoring on CPU, including tokenization, with the recorded prefix-length range.
+An independent DistilBERT encoder embeds individual turns. The hybrid head runs its BiLSTM over each observed prefix and uses both final hidden states. The baseline uses the newest turn's embedding. Scores are sigmoid-transformed model outputs. Calibration has not been established. The SVM baseline uses a transformed decision margin. Load only SVM checkpoint files you created or trust. The threshold is selected by validation F1. The test runner reports metrics for annotated turns with the same incoming conversations for all models. Fully annotated negative conversations supply the false-alert denominator. Independently annotated actionable onset is needed for alert-delay measurements. Timings cover full-conversation scoring on CPU, including tokenization, with the recorded conversation lengths.
 
 Create participant-disjoint splits before forming any prefixes. Supply globally consistent aliases wherever identities are known. The loader rejects exact duplicates after case/whitespace normalization and participant overlap. Review near-duplicates and overlapping source corpora upstream. Unknown labels stay unknown. In particular, avoid expanding a participant or conversation label into positive labels on every message. Stage prediction remains unavailable. To add it, establish a documented stage codebook, have two trained reviewers label turns independently using observable context, record adjudication and agreement, and validate the resulting stage model independently. Onset should be independently annotated, using one-based indices and a documented intervention policy.
 
@@ -66,7 +70,7 @@ Create participant-disjoint splits before forming any prefixes. Supply globally 
 | --- | --- |
 | DistilBERT + BiLSTM | Training path implemented. Held-out metrics pending authorized turn annotations. |
 | DistilBERT baseline | Training path implemented. Held-out metrics pending the same split. |
-| TF–IDF SVM | Awaiting a comparable labeled benchmark. |
+| TF–IDF SVM | Training path implemented. Held-out metrics pending the same split. |
 | Synthetic workflow | Fixture demonstrates a rule-based advisory alert at turn 4, with secrecy and private channel indicators. |
 
 ### Dataset provenance

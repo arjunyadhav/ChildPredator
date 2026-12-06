@@ -1,0 +1,11 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+*.sqlite*
+data/
+models/
+node_modules/
+frontend/dist/
+.coverage
+*.jsonl
