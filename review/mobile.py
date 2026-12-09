@@ -1,0 +1,83 @@
+"""Capability-based relay rail for the Android companion."""
+import hashlib
+import json
+import secrets
+import time
+from contextlib import closing
+from typing import Literal
+
+from fastapi import APIRouter, Header, HTTPException, Response
+from pydantic import BaseModel, ConfigDict, Field
+
+RETENTION = 30 * 86400
+
+
+class Alert(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    preview: str | None = Field(default=None, min_length=1, max_length=240)
+    contact: str | None = Field(default=None, min_length=1, max_length=100)
+    app: Literal["WhatsApp", "Discord", "Test"]
+    indicators: list[Literal["Secrecy language", "Private channel request", "Boundary pressure"]] = Field(min_length=2, max_length=3)
+
+
+def digest(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def mobile_router(connect):
+    router = APIRouter(prefix="/mobile")
+
+    def authenticate(db, authorization, role):
+        scheme, _, token = (authorization or "").partition(" ")
+        if scheme.lower() != "bearer" or not 40 <= len(token) <= 64:
+            raise HTTPException(401, "Pairing token required.")
+        column = "parent_key" if role == "parent" else "child_key"
+        row = db.execute(f"SELECT id FROM mobile_pairs WHERE {column} = ? AND expires > ?",
+                         (digest(token), int(time.time()))).fetchone()
+        if not row:
+            raise HTTPException(401, "Pairing revoked or expired.")
+        return row[0]
+
+    @router.post("/pair", status_code=201)
+    def pair():
+        now = int(time.time())
+        parent, child = (secrets.token_urlsafe(32) for _ in range(2))
+        with closing(connect()) as db, db:
+            db.execute("DELETE FROM mobile_alerts WHERE created <= ?", (now - RETENTION,))
+            db.execute("DELETE FROM mobile_pairs WHERE expires <= ?", (now,))
+            db.execute("INSERT INTO mobile_pairs(parent_key, child_key, expires) VALUES (?, ?, ?)",
+                       (digest(parent), digest(child), now + RETENTION))
+        return {"parent_token": parent, "child_token": child}
+
+    @router.post("/alerts", status_code=201)
+    def submit(alert: Alert, authorization: str | None = Header(default=None)):
+        if len(set(alert.indicators)) != len(alert.indicators):
+            raise HTTPException(422, "Indicators must be distinct.")
+        if alert.contact and not alert.preview:
+            raise HTTPException(422, "Contact details require a flagged preview.")
+        now = int(time.time())
+        with closing(connect()) as db, db:
+            pair_id = authenticate(db, authorization, "child")
+            db.execute("DELETE FROM mobile_alerts WHERE created <= ?", (now - RETENTION,))
+            db.execute("INSERT INTO mobile_alerts(pair_id, created, app, indicators, preview, contact) VALUES (?, ?, ?, ?, ?, ?)",
+                       (pair_id, now, alert.app, json.dumps(alert.indicators), alert.preview, alert.contact))
+        return {"accepted": True}
+
+    @router.get("/alerts")
+    def list_alerts(authorization: str | None = Header(default=None)):
+        with closing(connect()) as db:
+            pair_id = authenticate(db, authorization, "parent")
+            rows = db.execute("""SELECT id, created, app, indicators, preview, contact FROM mobile_alerts
+                                 WHERE pair_id = ? AND created > ? ORDER BY id DESC LIMIT 100""",
+                              (pair_id, int(time.time()) - RETENTION))
+            return {"alerts": [{"id": row[0], "created": row[1], "app": row[2],
+                                "indicators": json.loads(row[3]), "preview": row[4], "contact": row[5]} for row in rows]}
+
+    @router.delete("/pair", status_code=204)
+    def revoke(authorization: str | None = Header(default=None)):
+        with closing(connect()) as db, db:
+            pair_id = authenticate(db, authorization, "parent")
+            db.execute("DELETE FROM mobile_pairs WHERE id = ?", (pair_id,))
+        return Response(status_code=204)
+
+    return router

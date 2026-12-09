@@ -1,0 +1,202 @@
+package org.conversationreview.family;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Intent;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.view.View;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.text.DateFormat;
+import java.util.Date;
+
+public final class MainActivity extends Activity {
+    private LinearLayout content;
+    private TextView status;
+    private TextView tokenView;
+    private TextView alertView;
+    private EditText server;
+    private EditText childCode;
+
+    @Override public void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFitsSystemWindows(true);
+        content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        int pad = Math.round(20 * getResources().getDisplayMetrics().density);
+        content.setPadding(pad, pad, pad, pad);
+        scroll.addView(content);
+        setContentView(scroll);
+
+        label("Conversation Review Family", 24);
+        label("Pair the phones together. The child device checks WhatsApp and Discord notification previews locally. Parents receive advisory indicators and times.", 16);
+        var prefs = Relay.prefs(this);
+        server = new EditText(this);
+        server.setHint("https://your-review-server");
+        server.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        server.setText(prefs.getString("parent_url", prefs.getString("child_url", "")));
+        content.addView(server);
+
+        label("Parent device", 20);
+        button("Create pairing", this::pair);
+        tokenView = label("", 15);
+        tokenView.setTextIsSelectable(true);
+        showCode(prefs.getString("share", ""));
+        button("Refresh alerts", this::refresh);
+        button("Enable parent notifications", () -> {
+            if (Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
+            if (!prefs.getString("parent", "").isEmpty()) ParentPoll.schedule(this);
+        });
+        button("Revoke parent pairing", () -> new android.app.AlertDialog.Builder(this)
+            .setMessage("Revoke this pairing and delete its saved alerts?")
+            .setNegativeButton("Cancel", null).setPositiveButton("Revoke", (dialog, which) -> revoke()).show());
+        button("Open Google Family Link", () -> {
+            Intent familyLink = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://familylink.google.com/"));
+            try { startActivity(familyLink); }
+            catch (android.content.ActivityNotFoundException error) { status.setText("Open Google Family Link separately."); }
+        });
+        alertView = label("", 16);
+
+        label("Child device", 20);
+        childCode = new EditText(this);
+        childCode.setHint("Paste the child pairing code");
+        childCode.setSingleLine(true);
+        content.addView(childCode);
+        android.widget.CheckBox sharing = new android.widget.CheckBox(this);
+        sharing.setText("Share a short flagged preview and sender name or chat title with my paired parent");
+        sharing.setChecked(prefs.getBoolean("share_details", false));
+        sharing.setOnCheckedChangeListener((view, enabled) ->
+            prefs.edit().putBoolean("share_details", enabled).apply());
+        content.addView(sharing);
+        button("Save pairing and start monitoring", () -> {
+            String code = childCode.getText().toString().trim();
+            if (!code.matches("[A-Za-z0-9_-]{43}")) { status.setText("Enter the child pairing code."); return; }
+            try {
+                String url = Relay.validateUrl(server.getText().toString());
+                prefs.edit().putString("child", code).putString("child_url", url).putBoolean("monitor", true).apply();
+                childCode.setText("");
+                status.setText("Monitoring enabled in the app. Grant Android notification access to begin.");
+                startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+            } catch (IllegalArgumentException error) { status.setText(error.getMessage()); }
+        });
+        button("Send a sample advisory alert", () -> {
+            String child = prefs.getString("child", "");
+            if (child.isEmpty()) { status.setText("Set up the child device first."); return; }
+            work(() -> {
+                JSONObject sample = new JSONObject().put("app", "Test")
+                    .put("indicators", new JSONArray().put("Secrecy language").put("Boundary pressure"));
+                if (prefs.getBoolean("share_details", false)) {
+                    sample.put("contact", "Fictional test conversation");
+                    sample.put("preview", "Prove you trust me. Keep this a secret.");
+                }
+                Relay.request(prefs.getString("child_url", ""), "POST", "alerts", child, sample);
+                runOnUiThread(() -> status.setText("Sample alert sent."));
+            });
+        });
+        button("Stop monitoring and clear child pairing", () -> {
+            prefs.edit().remove("child").remove("child_url").remove("delivery").putBoolean("monitor", false).apply();
+            sharing.setChecked(false);
+            status.setText("Monitoring stopped. You can revoke notification access in Android Settings.");
+        });
+        status = label("", 16);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        var prefs = Relay.prefs(this);
+        if (prefs.getBoolean("monitor", false)) {
+            boolean permitted = getSystemService(android.app.NotificationManager.class)
+                .isNotificationListenerAccessGranted(new android.content.ComponentName(this, MessageMonitor.class));
+            status.setText(permitted ? "Child monitoring is active. " + prefs.getString("delivery", "")
+                                    : "Child monitoring is paused until notification access is granted.");
+        }
+        if (!prefs.getString("parent", "").isEmpty()) refresh();
+    }
+
+    private TextView label(String value, int size) {
+        TextView text = new TextView(this);
+        text.setText(value);
+        text.setTextSize(size);
+        text.setPadding(0, 8, 0, 8);
+        content.addView(text);
+        return text;
+    }
+    private void button(String title, Runnable action) {
+        Button button = new Button(this);
+        button.setText(title);
+        button.setOnClickListener(view -> action.run());
+        content.addView(button);
+    }
+    private void showCode(String code) {
+        tokenView.setText(code.isEmpty() ? "" : "Share this child code privately\n" + code);
+    }
+    private void pair() {
+        var prefs = Relay.prefs(this);
+        if (!prefs.getString("parent", "").isEmpty()) { status.setText("Revoke the current pairing before creating another."); return; }
+        String base;
+        try { base = Relay.validateUrl(server.getText().toString()); }
+        catch (IllegalArgumentException error) { status.setText(error.getMessage()); return; }
+        work(() -> {
+            JSONObject response = Relay.request(base, "POST", "pair", "", null);
+            String code = response.getString("child_token");
+            prefs.edit().putString("parent", response.getString("parent_token")).putString("share", code)
+                .putString("parent_url", base).remove("seen").apply();
+            ParentPoll.schedule(this);
+            runOnUiThread(() -> { showCode(code); status.setText("Pairing created. Codes expire in 30 days."); });
+        });
+    }
+    private void refresh() {
+        var prefs = Relay.prefs(this);
+        String token = prefs.getString("parent", "");
+        if (token.isEmpty()) { status.setText("Create a parent pairing first."); return; }
+        work(() -> {
+            JSONArray alerts = Relay.request(prefs.getString("parent_url", ""), "GET", "alerts", token, null).getJSONArray("alerts");
+            StringBuilder display = new StringBuilder();
+            for (int i = 0; i < alerts.length(); i++) {
+                JSONObject item = alerts.getJSONObject(i);
+                display.append(item.getString("app")).append(" · ").append(DateFormat.getDateTimeInstance().format(new Date(item.getLong("created") * 1000))).append('\n');
+                JSONArray indicators = item.getJSONArray("indicators");
+                for (int j = 0; j < indicators.length(); j++) display.append("• ").append(indicators.getString(j)).append('\n');
+                if (!item.isNull("contact")) display.append("Sender or chat title: ").append(item.getString("contact")).append('\n');
+                if (!item.isNull("preview")) display.append("Flagged preview: ").append(item.getString("preview")).append('\n');
+                display.append('\n');
+            }
+            runOnUiThread(() -> { alertView.setText(alerts.length() == 0 ? "No alerts yet." : display.toString()); status.setText("Alerts refreshed."); });
+        });
+    }
+    private void revoke() {
+        var prefs = Relay.prefs(this);
+        String token = prefs.getString("parent", "");
+        if (token.isEmpty()) return;
+        work(() -> {
+            Relay.request(prefs.getString("parent_url", ""), "DELETE", "pair", token, null);
+            prefs.edit().remove("parent").remove("parent_url").remove("share").remove("seen").apply();
+            ParentPoll.cancel(this);
+            runOnUiThread(() -> { showCode(""); alertView.setText(""); status.setText("Pairing revoked."); });
+        });
+    }
+    interface Work { void run() throws Exception; }
+    private void work(Work task) {
+        status.setText("Contacting relay…");
+        for (int i = 0; i < content.getChildCount(); i++) if (content.getChildAt(i) instanceof Button) content.getChildAt(i).setEnabled(false);
+        Relay.IO.execute(() -> {
+            try { task.run(); }
+            catch (Exception error) { runOnUiThread(() -> status.setText("Request failed. " + error.getMessage())); }
+            finally { runOnUiThread(() -> {
+                for (int i = 0; i < content.getChildCount(); i++) {
+                    View view = content.getChildAt(i);
+                    if (view instanceof Button) view.setEnabled(true);
+                }
+            }); }
+        });
+    }
+}

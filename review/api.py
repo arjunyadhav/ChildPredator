@@ -15,6 +15,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .mobile import mobile_router
+from .manglish import translate_turns
 from .core import MAX_BYTES, Demo, analyze, parse
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,6 +39,7 @@ def create_app(db_path=None, users=None, model=None, secure_cookie=None):
     def connect():
         db = sqlite3.connect(db_path, timeout=10)
         db.execute("PRAGMA secure_delete=ON")
+        db.execute("PRAGMA foreign_keys=ON")
         return db
 
     @asynccontextmanager
@@ -48,8 +51,21 @@ def create_app(db_path=None, users=None, model=None, secure_cookie=None):
                     token TEXT PRIMARY KEY, owner TEXT NOT NULL, expires INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS analyses (
                     id TEXT PRIMARY KEY, owner TEXT NOT NULL, created INTEGER NOT NULL, result TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS mobile_pairs (
+                    id INTEGER PRIMARY KEY, parent_key TEXT UNIQUE NOT NULL,
+                    child_key TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS mobile_alerts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, pair_id INTEGER NOT NULL
+                    REFERENCES mobile_pairs(id) ON DELETE CASCADE,
+                    created INTEGER NOT NULL, app TEXT NOT NULL, indicators TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS mobile_pair_alerts ON mobile_alerts(pair_id, id);
                 CREATE INDEX IF NOT EXISTS analysis_owner ON analyses(owner, created);
             """)
+            columns = {row[1] for row in db.execute("PRAGMA table_info(mobile_alerts)")}
+            if "preview" not in columns:
+                db.execute("ALTER TABLE mobile_alerts ADD COLUMN preview TEXT")
+            if "contact" not in columns:
+                db.execute("ALTER TABLE mobile_alerts ADD COLUMN contact TEXT")
         checkpoint = os.getenv("REVIEW_CHECKPOINT")
         app.state.model = model
         if checkpoint and model is None:
@@ -58,6 +74,8 @@ def create_app(db_path=None, users=None, model=None, secure_cookie=None):
         yield
 
     app = FastAPI(title="Conversation Review", lifespan=lifespan)
+
+    app.include_router(mobile_router(connect))
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request, error):
@@ -90,8 +108,14 @@ def create_app(db_path=None, users=None, model=None, secure_cookie=None):
                     return Response(status_code=411)
                 if int(length) > MAX_BYTES + 16384:
                     return Response(status_code=413)
+        if request.url.path == "/mobile/alerts" and request.method == "POST":
+            length = request.headers.get("content-length", "")
+            if not length.isdecimal() or len(length) > 10:
+                return Response(status_code=411)
+            if int(length) > 4096:
+                return Response(status_code=413)
         response = await call_next(request)
-        if request.url.path.startswith("/api/"):
+        if request.url.path.startswith(("/api/", "/mobile/")):
             response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         return response
@@ -132,12 +156,24 @@ def create_app(db_path=None, users=None, model=None, secure_cookie=None):
             turns = parse(file.filename or "", file.file.read(MAX_BYTES + 1))
         except ValueError as error:
             raise HTTPException(422, str(error)) from None
-        result = analyze(turns, engine)
+        try:
+            rendered = translate_turns(turns)
+        except ValueError as error:
+            raise HTTPException(503, str(error)) from None
+        result = analyze(rendered, engine)
+        for turn, translated, entry in zip(turns, rendered, result["timeline"], strict=True):
+            if entry["alert"]:
+                entry["message"] = turn.text
+                if translated.text != turn.text:
+                    entry["english"] = translated.text
         now = datetime.now(timezone.utc)
         result.update(id=secrets.token_urlsafe(18), analyzed_at=now.isoformat())
         with closing(connect()) as db, db:
             db.execute("INSERT INTO analyses VALUES (?, ?, ?, ?)",
                        (result["id"], owner, int(now.timestamp()), json.dumps(result)))
+        for original, translated, entry in zip(turns, rendered, result["timeline"], strict=True):
+            if original.text != translated.text:
+                entry.update(message=original.text, english=translated.text)
         return result
 
     @app.get("/api/demo/fixture")
@@ -163,17 +199,24 @@ def create_app(db_path=None, users=None, model=None, secure_cookie=None):
             turns = parse(file.filename or "", file.file.read(MAX_BYTES + 1))
             if not 1 <= turn <= len(turns):
                 raise ValueError("Turn is outside the upload.")
-            return {"turn": turn, "tokens": engine.explain(turns[:turn])}
+            return {"turn": turn, "tokens": engine.explain(translate_turns(turns[:turn]))}
         except ValueError as error:
             raise HTTPException(422, str(error)) from None
         except TimeoutError:
             raise HTTPException(504, "Explanation exceeded the time budget.") from None
 
     @app.get("/api/analyses")
-    def history(owner=Depends(access)):
+    def history(include_flags: bool = False, owner=Depends(access)):
         with closing(connect()) as db:
             rows = db.execute("SELECT result FROM analyses WHERE owner = ? ORDER BY created DESC, rowid DESC LIMIT 100", (owner,))
-            return [{key: value for key, value in json.loads(row[0]).items() if key != "timeline"} for row in rows]
+            summaries = []
+            for row in rows:
+                summary = json.loads(row[0])
+                timeline = summary.pop("timeline", [])
+                if include_flags:
+                    summary["flags"] = [turn for turn in timeline if turn["alert"]]
+                summaries.append(summary)
+            return summaries
 
     @app.get("/api/analyses/{analysis_id}")
     def detail(analysis_id: str, owner=Depends(access)):
