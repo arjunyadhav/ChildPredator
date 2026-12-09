@@ -26,6 +26,9 @@ public final class MainActivity extends Activity {
     private EditText childCode;
 
     @Override public void onCreate(Bundle saved) {
+        boolean dark = Relay.prefs(this).getBoolean("dark_theme", false);
+        setTheme(dark ? android.R.style.Theme_Material_NoActionBar
+                      : android.R.style.Theme_Material_Light_NoActionBar);
         super.onCreate(saved);
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         ScrollView scroll = new ScrollView(this);
@@ -38,6 +41,15 @@ public final class MainActivity extends Activity {
         setContentView(scroll);
 
         label("Conversation Review Family", 24);
+        Button theme = new Button(this);
+        theme.setText(dark ? "☀︎" : "☾");
+        theme.setTextSize(24);
+        theme.setContentDescription(dark ? "Switch to light mode" : "Switch to dark mode");
+        theme.setOnClickListener(view -> {
+            Relay.prefs(this).edit().putBoolean("dark_theme", !dark).apply();
+            recreate();
+        });
+        content.addView(theme, LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         label("Pair the phones together. The child device checks WhatsApp and Discord notification previews locally. Parents receive advisory indicators and times.", 16);
         var prefs = Relay.prefs(this);
         server = new EditText(this);
@@ -98,11 +110,13 @@ public final class MainActivity extends Activity {
                     sample.put("contact", "Fictional test conversation");
                     sample.put("preview", "Prove you trust me. Keep this a secret.");
                 }
-                Relay.request(prefs.getString("child_url", ""), "POST", "alerts", child, sample);
-                runOnUiThread(() -> status.setText("Sample alert sent."));
+                sample.put("event_id", java.util.UUID.randomUUID().toString());
+                AlertDelivery.enqueue(this, child, prefs.getString("child_url", ""), sample);
+                runOnUiThread(() -> status.setText("Sample queued. Android will deliver it when connected."));
             });
         });
         button("Stop monitoring and clear child pairing", () -> {
+            AlertDelivery.clear(this);
             prefs.edit().remove("child").remove("child_url").remove("delivery").putBoolean("monitor", false).apply();
             sharing.setChecked(false);
             status.setText("Monitoring stopped. You can revoke notification access in Android Settings.");

@@ -48,7 +48,7 @@ Use UTF-8. Order is the file's row order. An optional timestamp must be an ISO 8
 
 The React/TypeScript app and FastAPI API share an origin. FastAPI normalizes the input, scores each prefix, and stores output metadata in SQLite. The hosted Docker image uses a non-root process. Deploy it on a Docker service that provides HTTPS, a persistent writable volume at `/data` for UID 10001, and a secret environment variable named `REVIEW_USERS_JSON`. Configure a health probe for `/health`, one service instance, HTTPS-only access, and host-side rate limiting for sign-in and model requests. The container listens on the platform's `PORT` or on 8000. Set `REVIEW_SECURE_COOKIE=1` on HTTPS. Keep account secrets out of logs and rotate sign-in secrets through the hosting provider. Local Compose binds only to loopback. To use an approved checkpoint, build with `--build-arg INSTALL_ML=1`, mount its directory read-only, and set `REVIEW_CHECKPOINT`.
 
-Saved records contain reviewer identity, time, model metadata, speaker aliases, scores and indicator names. The original file, speaker identifiers, message text, and SHAP tokens are excluded from saved history. Uploaded files can be temporarily spooled by the HTTP parser and are closed when the request ends. The browser keeps the current file in memory for attribution requests. History expires after 30 days and is purged on authenticated access. Delete removes the SQLite record immediately. Hosting backups and external upload copies have their own retention. Sessions expire after eight hours.
+Saved records contain reviewer identity, time, model metadata, speaker aliases, scores and indicator names. Flagged turns retain their message text for the reviewer’s Incidents view. Unflagged text, original files, speaker identifiers, and SHAP tokens are excluded from saved history. Uploaded files can be temporarily spooled by the HTTP parser and are closed when the request ends. The browser keeps the current file in memory for attribution requests. History expires after 30 days and is purged on authenticated access. Delete removes the SQLite record immediately. Hosting backups and external upload copies have their own retention. Sessions expire after eight hours.
 
 ## Training and evaluation
 
@@ -85,7 +85,13 @@ No research corpus is bundled. Submit only data you have authorization to analyz
 
 ## Integrations
 
-**Chromium extension.** Load the unpacked `extension/` folder in Chrome or Edge developer mode. Sign in to the local dashboard on port 8000, then select **Analyze current conversation** from the extension. It loads the synthetic fixture in the upload form for review before submission. Permissions are `activeTab` and `scripting`. No background collection or platform host permissions are requested.
+**WhatsApp Web and Discord extension.** Start the local dashboard at http://127.0.0.1:8000/. In Chrome or Edge, open the extensions page, enable Developer mode, and use **Load unpacked** to select the `extension/` folder. If it is already installed, reload it there.
+
+1. Open an authorized conversation at `web.whatsapp.com` or a channel or DM at `discord.com/channels/…`.
+2. In the extension popup, select **Capture visible messages** and review the preview.
+3. Select **Open in dashboard**, sign in if prompted, and select **Analyze upload**. Use **Synthetic demo** when no trained message-level checkpoint is configured.
+
+Capture runs only when triggered. It reads rendered text in the active conversation, uses speaker aliases, and caps the preview at 150 turns and 2,000 characters per turn. The popup holds the capture in memory and transfers it to the local dashboard only when requested. Attachments, off-screen history, and background monitoring are outside the capture scope. The extension uses `activeTab`, `scripting`, and loopback access for the handoff. WhatsApp Web and Discord interface changes can affect capture. Local fixture tests exercise the capture logic. A signed-in browser test is needed to verify the live interfaces.
 
 **Discord.** Install `requirements-discord.txt`, set `DISCORD_TOKEN` and `DISCORD_GUILD_ID`, and run `python -m review.discord_bot`. Install in an authorized test server with the bot and application command scopes. Moderators with Manage Messages can use `/review_chat` with explicitly submitted `Speaker: message` text. Replies are ephemeral. The adapter reads no channel history and stores no Discord submissions. The synthetic command handler has a local mock check. Live Discord needs a test server and bot credentials.
 
@@ -97,3 +103,9 @@ No research corpus is bundled. Submit only data you have authorization to analyz
 - Leiva-Bianchi et al., *Effectiveness of Machine Learning Methods in Detecting Grooming: A Systematic Meta-Analytic Review*, Scientific Reports 2025, motivates evaluating simpler baselines.
 - Hamm and McKeever, [Comparing Machine Learning Models with a Focus on Tone in Grooming Chat Logs](https://pmc.ncbi.nlm.nih.gov/articles/PMC12222207/), motivates error analysis.
 - Street et al., *Enhanced Online Grooming Detection Employing Context Determination and Message-Level Analysis*, Intelligent Systems with Applications 2025, motivates evaluating conversation context.
+
+### Manglish chat analysis
+
+Dashboard uploads and the browser extension apply a local phrase glossary to Romanized Malayalam before scoring. Mixed messages can contain untranslated words. Message Review shows the original and English rendering when text changes. Incidents retains the original and rendering for flagged turns. Nonflagged translated text is available in the immediate upload response only.
+
+For broader dashboard translation, run Ollama locally with a Malayalam-capable model installed, set REVIEW_MANGLISH_MODEL to that installed model name, then restart the API. This mode submits each message to the loopback Ollama service before scoring. It needs a local model and can increase analysis time. The browser popup always uses its bundled glossary. The translated-message pipeline has no Malayalam accuracy benchmark.

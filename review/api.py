@@ -66,6 +66,9 @@ def create_app(db_path=None, users=None, model=None, secure_cookie=None):
                 db.execute("ALTER TABLE mobile_alerts ADD COLUMN preview TEXT")
             if "contact" not in columns:
                 db.execute("ALTER TABLE mobile_alerts ADD COLUMN contact TEXT")
+            if "event_id" not in columns:
+                db.execute("ALTER TABLE mobile_alerts ADD COLUMN event_id TEXT")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS mobile_event ON mobile_alerts(pair_id,event_id)")
         checkpoint = os.getenv("REVIEW_CHECKPOINT")
         app.state.model = model
         if checkpoint and model is None:

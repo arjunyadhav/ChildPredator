@@ -1,0 +1,13 @@
+{
+  "trainingParticipants": 215385,
+  "test": {
+    "participants": 92308,
+    "positives": 118,
+    "true_alerts": 55,
+    "false_alerts": 516,
+    "missed_positives": 63,
+    "precision": 0.09632224168126094,
+    "recall": 0.4661016949152542,
+    "f1": 0.15965166908563136
+  }
+}

@@ -24,7 +24,10 @@ class FamilyRelayTests(unittest.TestCase):
                 self.assertEqual(client.get("/mobile/alerts", headers=child).status_code, 401)
                 self.assertEqual(client.post("/mobile/alerts", json={**alert, "transcript": "private"}, headers=child).status_code, 422)
                 self.assertEqual(client.post("/mobile/alerts", json=alert, headers=child).status_code, 201)
-                detailed = {**alert, "preview": "Fictional flagged preview.", "contact": "Test group"}
+                detailed = {**alert, "preview": "Fictional flagged preview.", "contact": "Test group",
+                            "event_id": "00000000-0000-4000-8000-000000000001"}
+                # The relay committed this submission, but the phone missed its response.
+                self.assertEqual(client.post("/mobile/alerts", json=detailed, headers=child).status_code, 201)
                 self.assertEqual(client.post("/mobile/alerts", json=detailed, headers=child).status_code, 201)
                 response = client.get("/mobile/alerts", headers=parent)
                 self.assertEqual(response.headers["cache-control"], "no-store")

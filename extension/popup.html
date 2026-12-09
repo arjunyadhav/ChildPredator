@@ -1,1 +1,20 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><title>Conversation Review</title><button id="analyze">Analyze current conversation</button><p id="status" role="status"></p><script src="popup.js"></script></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Conversation Review</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <h1>Conversation Review</h1>
+  <p>Open a WhatsApp Web conversation or Discord channel you’re authorized to review.</p>
+  <div class="actions">
+    <button id="capture">Capture visible messages</button>
+    <button id="local" disabled>Analyze on device</button>
+  </div>
+  <p id="status" role="status"></p>
+  <ol id="preview" aria-label="Captured message preview" hidden></ol>
+  <section id="report" aria-live="polite"></section><details><summary>Optional dashboard transfer</summary><p>This sends the captured text to the local dashboard.</p><button id="open" disabled>Send to local dashboard</button></details><script type="module" src="popup.js"></script>
+</body>
+</html>

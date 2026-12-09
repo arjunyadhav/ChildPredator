@@ -13,6 +13,7 @@ RETENTION = 30 * 86400
 
 
 class Alert(BaseModel):
+    event_id: str | None = Field(default=None, pattern=r"^[a-f0-9-]{36}$")
     model_config = ConfigDict(extra="forbid")
     preview: str | None = Field(default=None, min_length=1, max_length=240)
     contact: str | None = Field(default=None, min_length=1, max_length=100)
@@ -59,8 +60,9 @@ def mobile_router(connect):
         with closing(connect()) as db, db:
             pair_id = authenticate(db, authorization, "child")
             db.execute("DELETE FROM mobile_alerts WHERE created <= ?", (now - RETENTION,))
-            db.execute("INSERT INTO mobile_alerts(pair_id, created, app, indicators, preview, contact) VALUES (?, ?, ?, ?, ?, ?)",
-                       (pair_id, now, alert.app, json.dumps(alert.indicators), alert.preview, alert.contact))
+            db.execute("""INSERT INTO mobile_alerts(pair_id, created, app, indicators, preview, contact, event_id)
+                          VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(pair_id,event_id) DO NOTHING""",
+                       (pair_id, now, alert.app, json.dumps(alert.indicators), alert.preview, alert.contact, alert.event_id))
         return {"accepted": True}
 
     @router.get("/alerts")

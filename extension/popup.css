@@ -1,0 +1,11 @@
+:root { font: 14px/1.45 system-ui, sans-serif; color: #272725; background: #f7f7f5; }
+body { width: 350px; margin: 0; padding: 16px; }
+h1 { font-size: 18px; margin: 0 0 6px; }
+p { margin: 0 0 12px; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+button { font: inherit; padding: 6px 10px; border: 1px solid #ddd; border-radius: 5px; color: inherit; background: #fff; cursor: pointer; }
+button:first-child { color: white; background: #272725; }
+button:disabled { opacity: .5; cursor: default; }
+button:focus-visible, ol:focus-visible { outline: 2px solid #555; outline-offset: 2px; }
+ol { max-height: 265px; overflow: auto; padding-left: 24px; margin: 0; }
+li { overflow-wrap: anywhere; white-space: pre-wrap; padding: 5px 0; }

@@ -74,10 +74,34 @@ public final class MessageMonitor extends NotificationListenerService {
                 }
             }
             JSONArray labels = indicators(preview.subSequence(0, Math.min(2000, preview.length())).toString(), phrases);
+            long messageTime = posted;
+            if (labels.length() > 0 && style instanceof Notification.MessagingStyle) {
+                var thread = ((Notification.MessagingStyle) style).getMessages();
+                if (!thread.isEmpty()) {
+                    var latest = thread.get(thread.size() - 1);
+                    messageTime = latest.getTimestamp();
+                    for (int i = thread.size() - 2; i >= Math.max(0, thread.size() - 5) && labels.length() < 2; i--) {
+                        var earlier = thread.get(i);
+                        long age = messageTime - earlier.getTimestamp();
+                        if (age < 0 || age > 600000 || earlier.getText() == null ||
+                            !android.text.TextUtils.equals(latest.getSender(), earlier.getSender())) continue;
+                        CharSequence text = earlier.getText();
+                        JSONArray previous = indicators(text.subSequence(0, Math.min(2000, text.length())).toString(), phrases);
+                        for (int j = 0; j < previous.length(); j++) {
+                            if (!previous.getString(j).equals(labels.getString(0))) {
+                                labels.put(previous.getString(j));
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
             if (labels.length() < 2) return;
             sent.put(entry.getKey(), posted);
             String base = prefs.getString("child_url", "");
             JSONObject alert = new JSONObject().put("app", app).put("indicators", labels);
+            String identity = entry.getKey() + "|" + messageTime + "|" + preview;
+            alert.put("event_id", java.util.UUID.nameUUIDFromBytes(identity.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString());
             if (prefs.getBoolean("share_details", false)) {
                 alert.put("preview_candidate", excerpt(preview, 240));
                 if (contactName != null && !contactName.toString().trim().isEmpty()) {
@@ -95,10 +119,10 @@ public final class MessageMonitor extends NotificationListenerService {
                         alert.remove("preview_candidate");
                         alert.remove("contact_candidate");
                     }
-                    Relay.request(base, "POST", "alerts", childToken, alert);
-                    prefs.edit().putString("delivery", "Last advisory alert delivered.").apply();
+                    AlertDelivery.enqueue(this, childToken, base, alert);
+                    prefs.edit().putString("delivery", "Advisory alert queued for delivery.").apply();
                 } catch (Exception error) {
-                    prefs.edit().putString("delivery", "An advisory alert could not reach the parent relay.").apply();
+                    prefs.edit().putString("delivery", "An advisory alert could not be queued.").apply();
                 }
             });
         } catch (Exception error) {
