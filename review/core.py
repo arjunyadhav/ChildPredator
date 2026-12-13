@@ -86,10 +86,22 @@ class Demo:
         return min(0.95, 0.05 + 0.3 * len(categories))
 
 
+TONE_CUES = {
+    "Concern": re.compile(r"\b(?:worried|scared|afraid|uncomfortable|nervous)\b", re.I),
+    "Frustration": re.compile(r"\b(?:angry|annoyed|frustrated|fed up)\b", re.I),
+    "Sadness": re.compile(r"\b(?:sad|upset|lonely|heartbroken)\b", re.I),
+    "Positive tone": re.compile(r"\b(?:happy|excited|glad|grateful|thank you)\b", re.I),
+    "Reassurance": re.compile(r"\b(?:don't worry|do not worry|it's okay|i understand)\b", re.I),
+}
+
+
 def analyze(turns, model):
     timeline = []
     speakers = {}
-    if hasattr(model, "scores"):
+    links = {}
+    if hasattr(model, "review_scores"):
+        scores, links = model.review_scores(turns)
+    elif hasattr(model, "scores"):
         scores = model.scores(turns)
     else:
         scores = [model(turns[:index]) for index in range(1, len(turns) + 1)]
@@ -98,6 +110,8 @@ def analyze(turns, model):
         timeline.append({
             "turn": index, "speaker": alias, "score": score, "alert": score >= model.threshold,
             "stage": "Stage unavailable",
+            "tone": [label for label, pattern in TONE_CUES.items() if pattern.search(turn.text)],
+            "related_turns": links.get(index - 1, []),
             "indicators": [label for label, pattern in INDICATORS.items() if pattern.search(turn.text)],
         })
     return {

@@ -49,7 +49,7 @@ class ApiTests(unittest.TestCase):
         self.database = Path(self.directory.name) / "test.sqlite"
         self.app = create_app(self.database, {"alex": "first", "sam": "second"})
 
-    def test_upload_review_isolation_deletion_and_no_raw_storage(self):
+    def test_upload_review_isolation_deletion_and_limited_context(self):
         with TestClient(self.app) as alex, TestClient(self.app) as sam:
             self.assertEqual(alex.get("/api/analyses").status_code, 401)
             self.assertEqual(alex.post("/api/login", json={"username": "alex", "password": "wrong"}).status_code, 401)
@@ -63,13 +63,22 @@ class ApiTests(unittest.TestCase):
             result = response.json()
             self.assertEqual(result["first_alert"], 4)
             self.assertIn("Stage unavailable", result["timeline"][3]["stage"])
-            self.assertNotIn("science club", response.text)
-            self.assertNotIn(b"science club", self.database.read_bytes())
+            self.assertEqual(result["timeline"][1]["message"], parse("chat.txt", raw)[1].text)
+            self.assertNotIn("message", result["timeline"][0])
             url = "/api/analyses/" + result["id"]
             self.assertEqual(alex.get(url).json(), result)
             self.assertEqual(len(alex.get("/api/analyses").json()), 1)
             self.assertEqual(sam.get("/api/analyses").json(), [])
             self.assertEqual(sam.get(url).status_code, 404)
+            finding = url + "/findings/4"
+            decision = {"status": "False alarm", "note": "Reviewed privately."}
+            self.assertEqual(sam.post(finding, json=decision).status_code, 404)
+            self.assertEqual(alex.post(url + "/findings/1", json=decision).status_code, 404)
+            self.assertEqual(alex.post(finding, json=decision).json(), decision)
+            self.assertEqual(alex.get(url).json()["timeline"][3]["review"], decision)
+            self.assertEqual(alex.get("/api/analyses?include_flags=true").json()[0]["flags"][0]["review"], decision)
+            spaced = alex.get("/api/demo/spaced-fixture").content
+            self.assertEqual(len(parse("spaced.txt", spaced)), 53)
             self.assertEqual(sam.delete(url).status_code, 404)
             self.assertEqual(alex.delete(url).status_code, 204)
             self.assertEqual(alex.get(url).status_code, 404)
@@ -82,6 +91,27 @@ class ApiTests(unittest.TestCase):
             with closing(sqlite3.connect(self.database)) as connection, connection:
                 connection.execute("INSERT INTO analyses VALUES ('old', 'alex', 0, '{}')")
             self.assertEqual(client.get("/api/analyses/old").status_code, 404)
+
+    def test_trained_review_retains_distant_link_without_saving_unrelated_text(self):
+        class ExampleModel:
+            mode = "trained model"
+            version = "test"
+            threshold = 0.65
+
+            def review_scores(self, turns):
+                return [0.05] * (len(turns) - 1) + [0.9], {len(turns) - 1: [1]}
+
+        app = create_app(self.database, {"alex": "first"}, model=ExampleModel())
+        with TestClient(app) as client:
+            client.post("/api/login", json={"username": "alex", "password": "first"})
+            fixture = client.get("/api/demo/spaced-fixture").content
+            response = client.post("/api/model/analyses", files={"file": ("spaced.txt", fixture)})
+            self.assertEqual(response.status_code, 201)
+            result = response.json()
+            saved = client.get("/api/analyses/" + result["id"]).json()
+            self.assertEqual(saved["timeline"][-1]["related_turns"], [1])
+            self.assertEqual(saved["timeline"][0]["message"], "I could visit on Friday.")
+            self.assertNotIn("message", saved["timeline"][10])
 
     def test_rejected_request(self):
         with TestClient(self.app) as client:

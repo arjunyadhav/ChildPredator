@@ -18,7 +18,7 @@
 
 * { box-sizing: border-box; }
 body { margin: 0; }
-button, input, select { font: inherit; }
+button, input, select, textarea { font: inherit; }
 h1, h2, h3, h4, p { margin: 0 0 .65rem; }
 h1 { font-size: clamp(1.75rem, 4vw, 2.35rem); letter-spacing: -.035em; }
 h2 { font-size: 1.28rem; }
@@ -112,7 +112,7 @@ main { width: min(1150px, 92vw); margin: 2rem auto 3rem; }
 .login { max-width: 450px; margin: 4rem auto; }
 
 label { display: grid; gap: .35rem; margin: .75rem 0; font-weight: 600; }
-input, select {
+input, select, textarea {
   width: 100%;
   padding: .55rem;
   border: 1px solid var(--input-border);
@@ -136,7 +136,7 @@ button.secondary, .row-button {
   border-color: var(--border);
 }
 button.secondary:hover, .row-button:hover, .sidebar .logout:hover { background: var(--subtle); }
-button:focus-visible, input:focus-visible, select:focus-visible, .dropzone:focus-within {
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, .dropzone:focus-within {
   outline: 2px solid var(--focus);
   outline-offset: 3px;
 }

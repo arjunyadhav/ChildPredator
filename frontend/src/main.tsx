@@ -4,11 +4,13 @@ import {createRoot} from 'react-dom/client';
 import {PanBenchmark} from './PanBenchmark';
 import './style.css';
 
-type Turn = {english?:string; message?:string; turn:number; speaker:string; score:number; alert:boolean; stage:string; indicators:string[]};
+type FindingReview = {status:string; note:string};
+type Turn = {english?:string; message?:string; turn:number; speaker:string; score:number; alert:boolean; stage:string; indicators:string[]; tone?:string[]; related_turns?:number[]; review?:FindingReview};
 type Summary = {flags?:Turn[]; id:string; mode:string; model_version:string; threshold:number; message_count:number; overall_score:number; first_alert:number|null; analyzed_at:string};
 type Result = Summary & {timeline:Turn[]};
 type Token = {token:string; contribution:number};
-type Session = {username:string; checkpoint_loaded:boolean};
+type Session = {username:string; checkpoint_loaded:boolean; architecture?:string|null};
+const familyRelay = location.protocol === 'https:' ? location.origin : 'https://childpredator-demo-xp8q.onrender.com';
 
 async function api<T>(path:string, options?:RequestInit):Promise<T> {
   const response = await fetch('/api/' + path, options);
@@ -128,7 +130,8 @@ function App() {
   function renderUpload() {
     return (<>
 <section className="panel">
-          <h2>Upload a conversation</h2><p className="muted">Flagged message text is saved for incident review.</p>
+          <h2>Upload a conversation</h2><p className="muted">Flagged messages, nearby turns and linked evidence are saved for incident review.</p>
+          <p>{session?.architecture === 'hybrid' ? 'DistilBERT + BiLSTM is loaded.' : session?.checkpoint_loaded ? 'A trained checkpoint is loaded. Hybrid links are unavailable.' : 'No trained checkpoint is loaded. Synthetic demo uses phrase rules.'}</p>
           <form onSubmit={event => {event.preventDefault(); if (file) void run(() => upload(file, mode));}}>
             <label>Analysis mode<select value={mode} onChange={e => setMode(e.target.value)}><option value="demo">Synthetic demo</option>
               <option value="model" disabled={!session?.checkpoint_loaded}>Trained model {session?.checkpoint_loaded ? '' : '(unavailable)'}</option></select></label>
@@ -146,7 +149,12 @@ function App() {
               const res = await fetch('/api/demo/fixture');
               if (!res.ok) throw new Error('Example is unavailable.');
               await upload(new File([await res.blob()], 'example.txt'), 'demo');
-            })}>Try example</button></div>
+            })}>Try example</button>
+            <button type="button" className="secondary" disabled={busy} onClick={() => void run(async () => {
+              const res = await fetch('/api/demo/spaced-fixture');
+              if (!res.ok) throw new Error('Spaced example is unavailable.');
+              await upload(new File([await res.blob()], 'spaced-example.txt'), mode);
+            })}>Try distant-message example</button></div>
           </form>
         </section>
 <section className="panel integration"><h2>Browser extension</h2><p id="review-fixture" hidden>{'Alex: The club meeting starts at four.\nSam: Let’s move to a private chat and keep this a secret.'}</p><p className="muted">From WhatsApp Web or Discord, preview visible messages in the extension, then open them here for analysis.</p></section>
@@ -168,8 +176,37 @@ function App() {
           disabled={busy} className={turn.alert ? 'flag' : 'secondary'} aria-pressed={turn.turn === current}
           onClick={() => {setCurrent(turn.turn);setTokens([]);}}>{turn.turn}<small>{turn.score.toFixed(2)}</small></button>)}</div>
         <div className="details"><h3>Turn {selectedTurn.turn} · {selectedTurn.speaker}</h3><p>{selectedTurn.stage}</p>
+        {selectedTurn.message && !selectedTurn.english && <p style={{whiteSpace:'pre-wrap', overflowWrap:'anywhere'}}>{selectedTurn.message}</p>}
         {selectedTurn.english && <><p><strong>Original</strong> · {selectedTurn.message}</p><p><strong>English rendering</strong> · {selectedTurn.english}</p></>}
         <h4>Rule-based indicators</h4>{selectedTurn.indicators.length ? <ul>{selectedTurn.indicators.map(label => <li key={label}>{label}</li>)}</ul> : <p className="muted">No indicators matched.</p>}
+        <h4>Text tone cues</h4>
+        <p>{selectedTurn.tone?.join(', ') || 'No tone cues available.'}</p>
+        {!!selectedTurn.related_turns?.length && <><h4>Earlier turns that raised the model score</h4>
+          <p>Removing any one of these turns lowered this turn’s score by at least one percentage point.</p>
+          <div className="timeline">{selectedTurn.related_turns.map(turn =>
+            <button type="button" key={turn} onClick={() => {setCurrent(turn); setTokens([]);}}>Turn {turn}</button>)}</div></>}
+        {selectedTurn.alert && <>
+          <h4>Nearby messages</h4>
+          <ul>{result.timeline.slice(Math.max(0, current - 3), current + 2).filter(turn => turn.turn !== current).map(turn =>
+            <li key={turn.turn}><strong>Turn {turn.turn} · {turn.speaker}</strong> {turn.message ?? 'Text unavailable'}</li>)}</ul>
+          <form key={result.id + ':' + current} onSubmit={event => {
+            event.preventDefault();
+            const fields = new FormData(event.currentTarget);
+            void run(async () => {
+              const review = await api<FindingReview>('analyses/' + result.id + '/findings/' + current, {
+                method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(Object.fromEntries(fields))
+              });
+              setResult({...result, timeline:result.timeline.map(turn => turn.turn === current ? {...turn, review} : turn)});
+              await refresh();
+            });
+          }}>
+            <label>Review status<select name="status" defaultValue={selectedTurn.review?.status ?? 'Needs review'}>
+              <option>Needs review</option><option>Reviewed</option><option>False alarm</option>
+            </select></label>
+            <label>Private note<textarea name="note" maxLength={1000} defaultValue={selectedTurn.review?.note ?? ''}/></label>
+            <button disabled={busy}>Save review</button>
+          </form>
+        </>}
         {result.mode === 'trained model' && <><h4>SHAP token attribution</h4>{source ?
           <button disabled={busy} className="secondary" onClick={() => void run(async () => {
             const form = new FormData();form.append('file', source);
@@ -206,6 +243,8 @@ function App() {
         <h2>{item.mode} · {new Date(item.analyzed_at).toLocaleString()}</h2>
         {item.flags?.map(turn => <div className="details" key={turn.turn}>
           <h3>Turn {turn.turn} · {turn.speaker}</h3>
+          <p><strong>{turn.review?.status ?? 'Needs review'}</strong></p>
+          {turn.review?.note && <p>{turn.review.note}</p>}
           <p style={{whiteSpace:'pre-wrap', overflowWrap:'anywhere'}}>{turn.message ?? 'Message text was not retained for this older analysis.'}</p>
           {turn.english && <p><strong>English rendering</strong> · {turn.english}</p>}
           <p>Score {turn.score.toFixed(2)} · Threshold {item.threshold.toFixed(2)}</p>
@@ -223,7 +262,7 @@ function App() {
     return <section className="panel"><h2>Set up your phone</h2>
       <p>With your parent, <a href="https://github.com/arjunyadhav/ChildPredator/raw/refs/heads/main/android/ConversationReviewFamily-debug.apk">download the Android test app</a> and open its Child device section.</p>
       <ol>
-        <li>Enter <code>https://childpredator-demo.onrender.com</code> and the pairing code from your parent’s phone.</li>
+        <li>Enter <code>{familyRelay}</code> and the pairing code from your parent’s phone.</li>
         <li>Choose whether to share a short flagged message and the sender or chat title. By default your parent sees the app, time and warning categories.</li>
         <li>Tap <strong>Save pairing and start monitoring</strong> and grant notification access to check incoming WhatsApp and Discord previews.</li>
         <li>Tap <strong>Send a sample advisory alert</strong>. Ask your parent to refresh alerts on their phone.</li>
@@ -265,7 +304,7 @@ function App() {
           <label>Password<input name="password" type="password" autoComplete="current-password" required /></label>
           <button disabled={busy}>Sign in</button></form>
       </section><div className="family-sections"><section><h2>Parent</h2>
-        <p>Open the Android app, enter <code>https://childpredator-demo.onrender.com</code> and select <strong>Create pairing</strong> to connect your child’s phone and receive alerts.</p>
+        <p>Open the Android app, enter <code>{familyRelay}</code> and select <strong>Create pairing</strong> to connect your child’s phone and receive alerts.</p>
         <a href="https://github.com/arjunyadhav/ChildPredator/raw/refs/heads/main/android/ConversationReviewFamily-debug.apk">Download the Android test app</a>
       </section><section><h2>Child</h2>
         <p>Pair your phone with your parent and choose whether flagged alerts include a message preview.</p>

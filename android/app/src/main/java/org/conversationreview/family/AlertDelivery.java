@@ -21,6 +21,7 @@ public final class AlertDelivery extends JobService {
     private static final String STORE = "pending_alerts";
     private static final String KEY = "family-alert-queue-v1";
     private static final int JOB = 417;
+    private static final int CHECK_IN = 418;
     private static final long DAY = 86400000L;
 
     private static SecretKey key() throws Exception {
@@ -54,6 +55,14 @@ public final class AlertDelivery extends JobService {
     static void clear(Context context) {
         context.getSharedPreferences(STORE, MODE_PRIVATE).edit().clear().apply();
         context.getSystemService(JobScheduler.class).cancel(JOB);
+        context.getSystemService(JobScheduler.class).cancel(CHECK_IN);
+    }
+
+    static void scheduleCheckIn(Context context) {
+        var scheduler = context.getSystemService(JobScheduler.class);
+        if (scheduler.getPendingJob(CHECK_IN) != null) return;
+        scheduler.schedule(new JobInfo.Builder(CHECK_IN, new ComponentName(context, AlertDelivery.class))
+            .setPeriodic(15 * 60 * 1000L).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true).build());
     }
 
     @Override public boolean onStartJob(JobParameters params) {
@@ -61,6 +70,17 @@ public final class AlertDelivery extends JobService {
             boolean retry = false;
             var queue = getSharedPreferences(STORE, MODE_PRIVATE);
             var prefs = Relay.prefs(this);
+            if (params.getJobId() == CHECK_IN) {
+                try {
+                    if (prefs.getBoolean("monitor", false)) {
+                        Relay.request(prefs.getString("child_url", ""), "POST", "check-in", prefs.getString("child", ""), null);
+                    }
+                } catch (Exception ignored) {
+                    // Android will run the next periodic check-in.
+                }
+                jobFinished(params, false);
+                return;
+            }
             for (var entry : queue.getAll().entrySet()) {
                 try {
                     byte[] bytes = Base64.decode((String) entry.getValue(), Base64.NO_WRAP);
@@ -72,7 +92,7 @@ public final class AlertDelivery extends JobService {
                         && record.getString("token").equals(prefs.getString("child", ""))
                         && record.getString("base").equals(prefs.getString("child_url", ""))) {
                         JSONObject alert = record.getJSONObject("alert");
-                        if (!prefs.getBoolean("share_details", false)) {
+                        if (!"Help request".equals(alert.getString("app")) && !prefs.getBoolean("share_details", false)) {
                             alert.remove("preview");
                             alert.remove("contact");
                         }

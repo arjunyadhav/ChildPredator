@@ -35,6 +35,14 @@ class FamilyRelayTests(unittest.TestCase):
                 self.assertEqual(latest["preview"], detailed["preview"])
                 self.assertEqual(latest["contact"], detailed["contact"])
                 self.assertIsNone(earliest["preview"])
+                self.assertEqual(client.get("/mobile/status", headers=child).status_code, 401)
+                self.assertEqual(client.post("/mobile/check-in", headers=parent).status_code, 401)
+                self.assertEqual(client.post("/mobile/check-in", headers=child).status_code, 204)
+                self.assertGreater(client.get("/mobile/status", headers=parent).json()["last_connected"], 0)
+                help_request = {"app": "Help request", "indicators": [], "preview": "Can you help me with this?"}
+                self.assertEqual(client.post("/mobile/alerts", json=help_request, headers=child).status_code, 201)
+                self.assertEqual(client.get("/mobile/alerts", headers=parent).json()["alerts"][0]["preview"],
+                                 help_request["preview"])
                 self.assertEqual(client.get("/mobile/alerts", headers=bearer(other["parent_token"])).json(), {"alerts": []})
                 self.assertEqual(client.delete("/mobile/pair", headers=parent).status_code, 204)
                 self.assertEqual(client.post("/mobile/alerts", json=alert, headers=child).status_code, 401)

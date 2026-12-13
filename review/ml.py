@@ -64,6 +64,29 @@ class Predictor:
         embeddings = self.network.encode(self.tokenizer, render_turns(turns))
         return self.network.logits(embeddings).sigmoid().tolist()
 
+    @torch.inference_mode()
+    def review_scores(self, turns):
+        embeddings = self.network.encode(self.tokenizer, render_turns(turns))
+        scores = self.network.logits(embeddings).sigmoid().tolist()
+        links = {}
+        if self.network.sequence is None:
+            return scores, links
+        normalized = nn.functional.normalize(embeddings)
+        for index, score in enumerate(scores):
+            if index == 0 or score < self.threshold:
+                continue
+            similarity = normalized[:index] @ normalized[index]
+            candidates = similarity.topk(min(4, index)).indices.tolist()
+            prefix = embeddings[:index + 1]
+            contributions = []
+            for earlier in candidates:
+                shortened = torch.cat((prefix[:earlier], prefix[earlier + 1:]))
+                without = self.network.logits(shortened, [index - 1]).sigmoid().item()
+                if score - without >= 0.01:
+                    contributions.append((score - without, earlier + 1))
+            links[index] = [turn for _, turn in sorted(contributions, reverse=True)[:3]]
+        return scores, links
+
     def explain(self, prefix):
         if not self.explanation_lock.acquire(blocking=False):
             raise TimeoutError

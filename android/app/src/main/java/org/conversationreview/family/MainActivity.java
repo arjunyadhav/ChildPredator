@@ -115,6 +115,31 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> status.setText("Sample queued. Android will deliver it when connected."));
             });
         });
+        button("Share with my parent", () -> {
+            if (prefs.getString("child", "").isEmpty()) {
+                status.setText("Set up the child device first.");
+                return;
+            }
+            EditText message = new EditText(this);
+            message.setHint("Paste the message or write what happened");
+            new android.app.AlertDialog.Builder(this).setTitle("Ask your parent for help")
+                .setView(message).setNegativeButton("Cancel", null)
+                .setPositiveButton("Preview", (dialog, which) -> {
+                    String text = message.getText().toString().trim();
+                    if (text.isEmpty() || text.codePointCount(0, text.length()) > 240) {
+                        status.setText("Enter between 1 and 240 characters.");
+                        return;
+                    }
+                    new android.app.AlertDialog.Builder(this).setTitle("Share this text with your paired parent?")
+                        .setMessage(text).setNegativeButton("Cancel", null)
+                        .setPositiveButton("Share", (confirmation, choice) -> work(() -> {
+                            JSONObject alert = new JSONObject().put("app", "Help request").put("preview", text)
+                                .put("indicators", new JSONArray()).put("event_id", java.util.UUID.randomUUID().toString());
+                            AlertDelivery.enqueue(this, prefs.getString("child", ""), prefs.getString("child_url", ""), alert);
+                            runOnUiThread(() -> status.setText("Help request queued for delivery."));
+                        })).show();
+                }).show();
+        });
         button("Stop monitoring and clear child pairing", () -> {
             AlertDelivery.clear(this);
             prefs.edit().remove("child").remove("child_url").remove("delivery").putBoolean("monitor", false).apply();
@@ -128,6 +153,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         var prefs = Relay.prefs(this);
         if (prefs.getBoolean("monitor", false)) {
+            AlertDelivery.scheduleCheckIn(this);
             boolean permitted = getSystemService(android.app.NotificationManager.class)
                 .isNotificationListenerAccessGranted(new android.content.ComponentName(this, MessageMonitor.class));
             status.setText(permitted ? "Child monitoring is active. " + prefs.getString("delivery", "")
@@ -175,16 +201,25 @@ public final class MainActivity extends Activity {
         work(() -> {
             JSONArray alerts = Relay.request(prefs.getString("parent_url", ""), "GET", "alerts", token, null).getJSONArray("alerts");
             StringBuilder display = new StringBuilder();
+            try {
+                JSONObject connection = Relay.request(prefs.getString("parent_url", ""), "GET", "status", token, null);
+                long last = connection.optLong("last_connected", 0);
+                display.append(last == 0 ? "Child has not checked in. Cause unknown."
+                    : "Child last connected " + DateFormat.getDateTimeInstance().format(new Date(last * 1000))).append("\n\n");
+            } catch (Exception unavailable) {
+                display.append("Child connection status unavailable.\n\n");
+            }
+            if (alerts.length() == 0) display.append("No alerts yet.");
             for (int i = 0; i < alerts.length(); i++) {
                 JSONObject item = alerts.getJSONObject(i);
                 display.append(item.getString("app")).append(" · ").append(DateFormat.getDateTimeInstance().format(new Date(item.getLong("created") * 1000))).append('\n');
                 JSONArray indicators = item.getJSONArray("indicators");
                 for (int j = 0; j < indicators.length(); j++) display.append("• ").append(indicators.getString(j)).append('\n');
                 if (!item.isNull("contact")) display.append("Sender or chat title: ").append(item.getString("contact")).append('\n');
-                if (!item.isNull("preview")) display.append("Flagged preview: ").append(item.getString("preview")).append('\n');
+                if (!item.isNull("preview")) display.append("Help request".equals(item.getString("app")) ? "Shared message: " : "Flagged preview: ").append(item.getString("preview")).append('\n');
                 display.append('\n');
             }
-            runOnUiThread(() -> { alertView.setText(alerts.length() == 0 ? "No alerts yet." : display.toString()); status.setText("Alerts refreshed."); });
+            runOnUiThread(() -> { alertView.setText(display.toString()); status.setText("Alerts refreshed."); });
         });
     }
     private void revoke() {

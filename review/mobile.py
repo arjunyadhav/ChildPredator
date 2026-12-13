@@ -17,8 +17,8 @@ class Alert(BaseModel):
     model_config = ConfigDict(extra="forbid")
     preview: str | None = Field(default=None, min_length=1, max_length=240)
     contact: str | None = Field(default=None, min_length=1, max_length=100)
-    app: Literal["WhatsApp", "Discord", "Test"]
-    indicators: list[Literal["Secrecy language", "Private channel request", "Boundary pressure"]] = Field(min_length=2, max_length=3)
+    app: Literal["WhatsApp", "Discord", "Test", "Help request"]
+    indicators: list[Literal["Secrecy language", "Private channel request", "Boundary pressure"]] = Field(max_length=3)
 
 
 def digest(token):
@@ -27,6 +27,10 @@ def digest(token):
 
 def mobile_router(connect):
     router = APIRouter(prefix="/mobile")
+
+    def record_check_in(db, pair_id, now):
+        db.execute("""INSERT INTO child_checkins VALUES (?, ?) ON CONFLICT(pair_id)
+                      DO UPDATE SET checked_at=excluded.checked_at""", (pair_id, now))
 
     def authenticate(db, authorization, role):
         scheme, _, token = (authorization or "").partition(" ")
@@ -52,6 +56,11 @@ def mobile_router(connect):
 
     @router.post("/alerts", status_code=201)
     def submit(alert: Alert, authorization: str | None = Header(default=None)):
+        if alert.app == "Help request":
+            if not alert.preview or not alert.preview.strip() or alert.indicators or alert.contact:
+                raise HTTPException(422, "A help request requires only the text chosen by the child.")
+        elif len(alert.indicators) < 2:
+            raise HTTPException(422, "At least two indicators are required.")
         if len(set(alert.indicators)) != len(alert.indicators):
             raise HTTPException(422, "Indicators must be distinct.")
         if alert.contact and not alert.preview:
@@ -63,6 +72,7 @@ def mobile_router(connect):
             db.execute("""INSERT INTO mobile_alerts(pair_id, created, app, indicators, preview, contact, event_id)
                           VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(pair_id,event_id) DO NOTHING""",
                        (pair_id, now, alert.app, json.dumps(alert.indicators), alert.preview, alert.contact, alert.event_id))
+            record_check_in(db, pair_id, now)
         return {"accepted": True}
 
     @router.get("/alerts")
@@ -74,6 +84,20 @@ def mobile_router(connect):
                               (pair_id, int(time.time()) - RETENTION))
             return {"alerts": [{"id": row[0], "created": row[1], "app": row[2],
                                 "indicators": json.loads(row[3]), "preview": row[4], "contact": row[5]} for row in rows]}
+
+    @router.post("/check-in", status_code=204)
+    def check_in(authorization: str | None = Header(default=None)):
+        with closing(connect()) as db, db:
+            pair_id = authenticate(db, authorization, "child")
+            record_check_in(db, pair_id, int(time.time()))
+        return Response(status_code=204)
+
+    @router.get("/status")
+    def status(authorization: str | None = Header(default=None)):
+        with closing(connect()) as db:
+            pair_id = authenticate(db, authorization, "parent")
+            row = db.execute("SELECT checked_at FROM child_checkins WHERE pair_id = ?", (pair_id,)).fetchone()
+            return {"last_connected": row[0] if row else None}
 
     @router.delete("/pair", status_code=204)
     def revoke(authorization: str | None = Header(default=None)):

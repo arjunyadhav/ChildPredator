@@ -8,6 +8,7 @@ import time
 from contextlib import asynccontextmanager, closing
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
@@ -28,6 +29,11 @@ RETENTION = 30 * 86400
 class Login(BaseModel):
     username: str = Field(min_length=1, max_length=80)
     password: str = Field(min_length=1, max_length=200)
+
+
+class FindingReview(BaseModel):
+    status: Literal["Needs review", "Reviewed", "False alarm"]
+    note: str = Field(default="", max_length=1000)
 
 
 def create_app(db_path=None, users=None, model=None, secure_cookie=None, database_url=None):
@@ -73,6 +79,13 @@ def create_app(db_path=None, users=None, model=None, secure_cookie=None, databas
                     created INTEGER NOT NULL, app TEXT NOT NULL, indicators TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS mobile_pair_alerts ON mobile_alerts(pair_id, id);
                 CREATE INDEX IF NOT EXISTS analysis_owner ON analyses(owner, created);
+                CREATE TABLE IF NOT EXISTS finding_reviews (
+                    analysis_id TEXT NOT NULL REFERENCES analyses(id) ON DELETE CASCADE,
+                    turn INTEGER NOT NULL, status TEXT NOT NULL, note TEXT NOT NULL,
+                    PRIMARY KEY (analysis_id, turn));
+                CREATE TABLE IF NOT EXISTS child_checkins (
+                    pair_id BIGINT PRIMARY KEY REFERENCES mobile_pairs(id) ON DELETE CASCADE,
+                    checked_at BIGINT NOT NULL);
             """
             if database_url:
                 db.execute("SELECT pg_advisory_xact_lock(417)")
@@ -164,7 +177,9 @@ def create_app(db_path=None, users=None, model=None, secure_cookie=None, databas
 
     @app.get("/api/session")
     def session(owner=Depends(access)):
-        return {"username": owner, "checkpoint_loaded": app.state.model is not None}
+        model = app.state.model
+        return {"username": owner, "checkpoint_loaded": model is not None,
+                "architecture": getattr(getattr(model, "network", None), "architecture", None)}
 
     @app.post("/api/logout")
     def logout(response: Response, request: Request):
@@ -185,8 +200,14 @@ def create_app(db_path=None, users=None, model=None, secure_cookie=None, databas
         except ValueError as error:
             raise HTTPException(503, str(error)) from None
         result = analyze(rendered, engine)
-        for turn, translated, entry in zip(turns, rendered, result["timeline"], strict=True):
+        evidence = set()
+        for entry in result["timeline"]:
             if entry["alert"]:
+                index = entry["turn"] - 1
+                evidence.update(range(max(0, index - 2), min(len(turns), index + 3)))
+                evidence.update(turn - 1 for turn in entry.get("related_turns", []))
+        for index, (turn, translated, entry) in enumerate(zip(turns, rendered, result["timeline"], strict=True)):
+            if index in evidence:
                 entry["message"] = turn.text
                 if translated.text != turn.text:
                     entry["english"] = translated.text
@@ -203,6 +224,15 @@ def create_app(db_path=None, users=None, model=None, secure_cookie=None, databas
     @app.get("/api/demo/fixture")
     def fixture(owner=Depends(access)):
         return FileResponse(ROOT / "fixtures/demo.txt", media_type="text/plain")
+
+    @app.get("/api/demo/spaced-fixture")
+    def spaced_fixture(owner=Depends(access)):
+        lines = ["Alex: I could visit on Friday."]
+        lines += [f"Jamie: Reading club update {i}." for i in range(1, 26)]
+        lines.append("Alex: You said your parents leave at six on Friday?")
+        lines += [f"Jamie: Reading club update {i}." for i in range(26, 51)]
+        lines.append("Alex: Wait until they leave before I visit. Keep this a secret. Prove you trust me.")
+        return Response("\n".join(lines), media_type="text/plain")
 
     @app.post("/api/demo/analyses", status_code=201)
     def demo_upload(file: UploadFile = File(...), owner=Depends(access)):
@@ -229,6 +259,25 @@ def create_app(db_path=None, users=None, model=None, secure_cookie=None, databas
         except TimeoutError:
             raise HTTPException(504, "Explanation exceeded the time budget.") from None
 
+    def with_reviews(db, result):
+        reviews = {turn: {"status": status, "note": note} for turn, status, note in db.execute(
+            "SELECT turn, status, note FROM finding_reviews WHERE analysis_id = ?", (result["id"],))}
+        for entry in result["timeline"]:
+            if entry["turn"] in reviews:
+                entry["review"] = reviews[entry["turn"]]
+        return result
+
+    @app.post("/api/analyses/{analysis_id}/findings/{turn}")
+    def review_finding(analysis_id: str, turn: int, review: FindingReview, owner=Depends(access)):
+        with closing(connect()) as db, db:
+            row = db.execute("SELECT result FROM analyses WHERE id = ? AND owner = ?", (analysis_id, owner)).fetchone()
+            if row is None or not any(entry["turn"] == turn and entry["alert"] for entry in json.loads(row[0])["timeline"]):
+                raise HTTPException(404, "Flagged turn not found.")
+            db.execute("""INSERT INTO finding_reviews VALUES (?, ?, ?, ?)
+                          ON CONFLICT(analysis_id, turn) DO UPDATE SET status=excluded.status, note=excluded.note""",
+                       (analysis_id, turn, review.status, review.note))
+        return review
+
     @app.get("/api/analyses")
     def history(include_flags: bool = False, owner=Depends(access)):
         with closing(connect()) as db:
@@ -236,7 +285,7 @@ def create_app(db_path=None, users=None, model=None, secure_cookie=None, databas
             rows = db.execute(f"SELECT result FROM analyses WHERE owner = ? ORDER BY created DESC, {order} DESC LIMIT 100", (owner,))
             summaries = []
             for row in rows:
-                summary = json.loads(row[0])
+                summary = with_reviews(db, json.loads(row[0])) if include_flags else json.loads(row[0])
                 timeline = summary.pop("timeline", [])
                 if include_flags:
                     summary["flags"] = [turn for turn in timeline if turn["alert"]]
@@ -247,9 +296,9 @@ def create_app(db_path=None, users=None, model=None, secure_cookie=None, databas
     def detail(analysis_id: str, owner=Depends(access)):
         with closing(connect()) as db:
             row = db.execute("SELECT result FROM analyses WHERE id = ? AND owner = ?", (analysis_id, owner)).fetchone()
-        if row is None:
-            raise HTTPException(404, "Analysis not found.")
-        return json.loads(row[0])
+            if row is None:
+                raise HTTPException(404, "Analysis not found.")
+            return with_reviews(db, json.loads(row[0]))
 
     @app.delete("/api/analyses/{analysis_id}", status_code=204)
     def delete(analysis_id: str, owner=Depends(access)):
