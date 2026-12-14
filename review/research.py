@@ -67,9 +67,14 @@ def metrics(targets, scores, threshold):
             "average_precision": float(average_precision_score(targets, scores))}
 
 
-def choose_threshold(labels, scores):
-    return max((i / 100 for i in range(1, 100)),
-               key=lambda cut: (metrics(labels, scores, cut)["f1"], cut))
+def choose_threshold(labels, scores, min_recall=None):
+    candidates = [(cut, metrics(labels, scores, cut)) for cut in (i / 100 for i in range(1, 100))]
+    if min_recall is None:
+        return max(candidates, key=lambda item: (item[1]["f1"], item[0]))[0]
+    eligible = [(cut, report) for cut, report in candidates if report["recall"] >= min_recall]
+    if not eligible:
+        raise ValueError("No threshold meets the requested minimum validation recall.")
+    return max(eligible, key=lambda item: (item[1]["precision"], item[1]["recall"], item[0]))[0]
 
 
 def prefixes(turns):
@@ -105,7 +110,7 @@ def train_svm(args, splits):
             if label is not None:
                 validation_y.append(label)
                 validation_scores.append(score)
-    model.threshold = choose_threshold(validation_y, validation_scores)
+    model.threshold = choose_threshold(validation_y, validation_scores, args.min_recall)
     destination = Path(args.checkpoint)
     destination.mkdir(parents=True, exist_ok=True)
     joblib.dump({"classifier": classifier, "threshold": model.threshold, "version": model.version},
@@ -153,7 +158,7 @@ def train(args, splits):
                     if label is not None:
                         validation_y.append(label)
                         validation_scores.append(score)
-        threshold = choose_threshold(validation_y, validation_scores)
+        threshold = choose_threshold(validation_y, validation_scores, args.min_recall)
         report = metrics(validation_y, validation_scores, threshold)
         print(json.dumps({"epoch": epoch + 1, "threshold": threshold, "validation": report}))
         if report["f1"] > best:
@@ -218,11 +223,15 @@ def main():
     parser.add_argument("--seed", type=int, default=415)
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--lr", type=float, default=2e-5)
+    parser.add_argument("--min-recall", type=float,
+                        help="During training, maximize validation precision while meeting this recall floor.")
     parser.add_argument("--version", default="research-1")
     parser.add_argument("--output", default="evaluation.json")
     args = parser.parse_args()
     if args.epochs < 1 or args.lr <= 0:
         parser.error("epochs and learning rate must be positive")
+    if args.min_recall is not None and (args.command != "train" or not 0 < args.min_recall <= 1):
+        parser.error("--min-recall is a training option and must be greater than 0 and at most 1")
     splits = load_splits(args.dataset)
     (train if args.command == "train" else evaluate)(args, splits)
 

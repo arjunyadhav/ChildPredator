@@ -16,6 +16,7 @@ class Alert(BaseModel):
     event_id: str | None = Field(default=None, pattern=r"^[a-f0-9-]{36}$")
     model_config = ConfigDict(extra="forbid")
     preview: str | None = Field(default=None, min_length=1, max_length=240)
+    sealed: str | None = Field(default=None, max_length=3500, pattern=r"^[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{22,}$")
     contact: str | None = Field(default=None, min_length=1, max_length=100)
     app: Literal["WhatsApp", "Discord", "Test", "Help request"]
     indicators: list[Literal["Secrecy language", "Private channel request", "Boundary pressure"]] = Field(max_length=3)
@@ -57,10 +58,12 @@ def mobile_router(connect):
     @router.post("/alerts", status_code=201)
     def submit(alert: Alert, authorization: str | None = Header(default=None)):
         if alert.app == "Help request":
-            if not alert.preview or not alert.preview.strip() or alert.indicators or alert.contact:
+            if not (alert.sealed or (alert.preview and alert.preview.strip())) or alert.indicators or alert.contact:
                 raise HTTPException(422, "A help request requires only the text chosen by the child.")
         elif len(alert.indicators) < 2:
             raise HTTPException(422, "At least two indicators are required.")
+        if alert.sealed and (alert.preview or alert.contact):
+            raise HTTPException(422, "Private alerts cannot include plaintext details.")
         if len(set(alert.indicators)) != len(alert.indicators):
             raise HTTPException(422, "Indicators must be distinct.")
         if alert.contact and not alert.preview:
@@ -69,9 +72,9 @@ def mobile_router(connect):
         with closing(connect()) as db, db:
             pair_id = authenticate(db, authorization, "child")
             db.execute("DELETE FROM mobile_alerts WHERE created <= ?", (now - RETENTION,))
-            db.execute("""INSERT INTO mobile_alerts(pair_id, created, app, indicators, preview, contact, event_id)
-                          VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(pair_id,event_id) DO NOTHING""",
-                       (pair_id, now, alert.app, json.dumps(alert.indicators), alert.preview, alert.contact, alert.event_id))
+            db.execute("""INSERT INTO mobile_alerts(pair_id, created, app, indicators, preview, contact, event_id, sealed)
+                          VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(pair_id,event_id) DO NOTHING""",
+                       (pair_id, now, alert.app, json.dumps(alert.indicators), alert.preview, alert.contact, alert.event_id, alert.sealed))
             record_check_in(db, pair_id, now)
         return {"accepted": True}
 
@@ -79,11 +82,11 @@ def mobile_router(connect):
     def list_alerts(authorization: str | None = Header(default=None)):
         with closing(connect()) as db:
             pair_id = authenticate(db, authorization, "parent")
-            rows = db.execute("""SELECT id, created, app, indicators, preview, contact FROM mobile_alerts
+            rows = db.execute("""SELECT id, created, app, indicators, preview, contact, sealed FROM mobile_alerts
                                  WHERE pair_id = ? AND created > ? ORDER BY id DESC LIMIT 100""",
                               (pair_id, int(time.time()) - RETENTION))
             return {"alerts": [{"id": row[0], "created": row[1], "app": row[2],
-                                "indicators": json.loads(row[3]), "preview": row[4], "contact": row[5]} for row in rows]}
+                                "indicators": json.loads(row[3]), "preview": row[4], "contact": row[5], "sealed": row[6]} for row in rows]}
 
     @router.post("/check-in", status_code=204)
     def check_in(authorization: str | None = Header(default=None)):

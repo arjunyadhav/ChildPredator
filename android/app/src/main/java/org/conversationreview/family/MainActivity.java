@@ -91,10 +91,11 @@ public final class MainActivity extends Activity {
         content.addView(sharing);
         button("Save pairing and start monitoring", () -> {
             String code = childCode.getText().toString().trim();
-            if (!code.matches("[A-Za-z0-9_-]{43}")) { status.setText("Enter the child pairing code."); return; }
+            if (!code.matches("[A-Za-z0-9_-]{43}[.][A-Za-z0-9_-]{43}")) { status.setText("Create a new pairing on the updated parent app and paste its full code."); return; }
             try {
                 String url = Relay.validateUrl(server.getText().toString());
-                prefs.edit().putString("child", code).putString("child_url", url).putBoolean("monitor", true).apply();
+                prefs.edit().putString("child", code.substring(0,43)).putString("child_secret", code.substring(44))
+                    .putString("child_url", url).putBoolean("monitor", true).apply();
                 childCode.setText("");
                 status.setText("Monitoring enabled in the app. Grant Android notification access to begin.");
                 startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
@@ -142,7 +143,7 @@ public final class MainActivity extends Activity {
         });
         button("Stop monitoring and clear child pairing", () -> {
             AlertDelivery.clear(this);
-            prefs.edit().remove("child").remove("child_url").remove("delivery").putBoolean("monitor", false).apply();
+            prefs.edit().remove("child").remove("child_url").remove("child_secret").remove("delivery").putBoolean("monitor", false).apply();
             sharing.setChecked(false);
             status.setText("Monitoring stopped. You can revoke notification access in Android Settings.");
         });
@@ -187,7 +188,7 @@ public final class MainActivity extends Activity {
         catch (IllegalArgumentException error) { status.setText(error.getMessage()); return; }
         work(() -> {
             JSONObject response = Relay.request(base, "POST", "pair", "", null);
-            String code = response.getString("child_token");
+            String code = response.getString("child_token") + "." + FamilyPrivacy.newKey();
             prefs.edit().putString("parent", response.getString("parent_token")).putString("share", code)
                 .putString("parent_url", base).remove("seen").apply();
             ParentPoll.schedule(this);
@@ -212,6 +213,14 @@ public final class MainActivity extends Activity {
             if (alerts.length() == 0) display.append("No alerts yet.");
             for (int i = 0; i < alerts.length(); i++) {
                 JSONObject item = alerts.getJSONObject(i);
+                if (!item.isNull("sealed")) {
+                    String code = prefs.getString("share", "");
+                    try {
+                        JSONObject details = FamilyPrivacy.open(item.getString("sealed"), code.substring(44));
+                        item.put("preview", details.getString("preview"));
+                        if (details.has("contact")) item.put("contact", details.getString("contact"));
+                    } catch (Exception unavailable) { display.append("Private excerpt could not be opened.\n"); }
+                }
                 display.append(item.getString("app")).append(" · ").append(DateFormat.getDateTimeInstance().format(new Date(item.getLong("created") * 1000))).append('\n');
                 JSONArray indicators = item.getJSONArray("indicators");
                 for (int j = 0; j < indicators.length(); j++) display.append("• ").append(indicators.getString(j)).append('\n');

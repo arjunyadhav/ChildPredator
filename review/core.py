@@ -77,13 +77,22 @@ INDICATORS = {
 }
 
 class Demo:
-    version = "demo-rules-1"
+    version = "demo-rules-2"
     mode = "synthetic demo"
     threshold = DEMO_THRESHOLD
 
     def __call__(self, prefix):
-        categories = [label for label, pattern in INDICATORS.items() if pattern.search(prefix[-1].text)]
+        categories = self.indicators(prefix)
         return min(0.95, 0.05 + 0.3 * len(categories))
+
+    def indicators(self, prefix):
+        latest = prefix[-1]
+        labels = [label for label, pattern in INDICATORS.items() if pattern.search(latest.text)]
+        if re.search(r"\b(?:after|when|once) (?:your |the |my )?parents (?:have |had )?(?:left|leave|go out)\b", latest.text, re.I):
+            recent = [turn.text for turn in prefix[-4:] if turn.speaker == latest.speaker]
+            if re.search(r"\bi (?:will|can) (?:come (?:home|over)|visit)\b", " ".join(recent), re.I):
+                labels.extend(["Proposed visit", "Visit timed to parental absence"])
+        return labels
 
 
 TONE_CUES = {
@@ -112,7 +121,8 @@ def analyze(turns, model):
             "stage": "Stage unavailable",
             "tone": [label for label, pattern in TONE_CUES.items() if pattern.search(turn.text)],
             "related_turns": links.get(index - 1, []),
-            "indicators": [label for label, pattern in INDICATORS.items() if pattern.search(turn.text)],
+            "indicators": model.indicators(turns[:index]) if isinstance(model, Demo) else
+                [label for label, pattern in INDICATORS.items() if pattern.search(turn.text)],
         })
     return {
         "mode": model.mode, "model_version": model.version, "threshold": model.threshold,

@@ -93,11 +93,11 @@ def create_app(db_path=None, users=None, model=None, secure_cookie=None, databas
                 if statement.strip():
                     db.execute(statement)
             if database_url:
-                for column in ("preview", "contact", "event_id"):
+                for column in ("preview", "contact", "event_id", "sealed"):
                     db.execute(f"ALTER TABLE mobile_alerts ADD COLUMN IF NOT EXISTS {column} TEXT")
             else:
                 columns = {row[1] for row in db.execute("PRAGMA table_info(mobile_alerts)")}
-                for column in ("preview", "contact", "event_id"):
+                for column in ("preview", "contact", "event_id", "sealed"):
                     if column not in columns:
                         db.execute(f"ALTER TABLE mobile_alerts ADD COLUMN {column} TEXT")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS mobile_event ON mobile_alerts(pair_id,event_id)")

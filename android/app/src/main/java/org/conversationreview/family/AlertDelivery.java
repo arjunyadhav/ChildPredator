@@ -96,6 +96,7 @@ public final class AlertDelivery extends JobService {
                             alert.remove("preview");
                             alert.remove("contact");
                         }
+                        FamilyPrivacy.seal(alert, prefs.getString("child_secret", ""));
                         Relay.request(record.getString("base"), "POST", "alerts", record.getString("token"), alert);
                         prefs.edit().putString("delivery", "Last advisory alert delivered.").apply();
                     }
